@@ -33,10 +33,13 @@ fi
 #    Reset times come back as epochs, already dropped if they are in the past.
 CACHE_DIR="$HOME/.gemini/antigravity-cli/cache"
 USAGE_CACHE="$CACHE_DIR/usage.json"
-cached=""
-[[ -f $USAGE_CACHE ]] && cached=$(<"$USAGE_CACHE")
+if [[ -f $USAGE_CACHE ]]; then
+  CACHE_ARG=(--rawfile cache "$USAGE_CACHE")
+else
+  CACHE_ARG=(--arg cache "")
+fi
 
-PARSED=$("$JQ" -r --arg cache "$cached" '
+PARSED=$("$JQ" -r "${CACHE_ARG[@]}" '
   def epoch:
     if . == null or . == "" then null
     elif type == "number" then floor
@@ -86,11 +89,13 @@ PARSED=$("$JQ" -r --arg cache "$cached" '
     (pick($r; $c; $k; "5h"; $gname)[]),
     (pick($r; $c; $k; "weekly"; $gname)[]),
     (if (bucket($r.quota; $k; "5h") | reset) != null then 1 else 0 end),
-    (now | floor)
+    (now | floor),
+    ($r.conversation_title // "" | gsub("[\r\n\t]+"; " ")),
+    ($r.terminal_width // "")
   ] | map(if . == null then "" else tostring end) | join("\u001f")
 ' 2>/dev/null <<< "$input")
 PARSED=${PARSED//$'\r'/}
-IFS=$'\x1f' read -r MODEL_NAME EFFORT CTX H5_USED H5_EPOCH WK_USED WK_EPOCH FRESH NOW <<< "$PARSED"
+IFS=$'\x1f' read -r MODEL_NAME EFFORT CTX H5_USED H5_EPOCH WK_USED WK_EPOCH FRESH NOW CONV_TITLE TERM_W <<< "$PARSED"
 [[ -z $MODEL_NAME ]] && MODEL_NAME="?"
 
 # Save fresh quota from stdin to the cache for the next new chat (the reader only uses .quota)
@@ -130,32 +135,56 @@ set_remaining() {
 }
 
 out="${DIM}${MODEL_NAME}${RST}"
-[[ -n $EFFORT ]] && out+=" ${DIM}·${RST} ${EFFORT}"
+plain="${MODEL_NAME}"
+if [[ -n $EFFORT ]]; then
+  out+=" ${DIM}·${RST} ${EFFORT}"
+  plain+=" . ${EFFORT}"
+fi
 
 # Context window usage
 if [[ -n $CTX ]]; then
   set_color "$CTX"; set_bar "$CTX"
   out+=" │ ctx ${COLOR}${BAR} ${CTX}%${RST}"
+  plain+=" | ctx ########## ${CTX}%"
 fi
 
 # 5-hour quota
 if [[ -n $H5_USED && -n $H5_EPOCH ]]; then
   set_color "$H5_USED"
   out+=" │ 5h ${COLOR}${H5_USED}%${RST}"
+  plain+=" | 5h ${H5_USED}%"
   fmt_time h5_time '%H:%M' "$H5_EPOCH"
   set_remaining "$H5_EPOCH"
-  [[ -n $h5_time ]] && out+=" ${DIM}↻ ${h5_time} (${REM})${RST}"
+  if [[ -n $h5_time ]]; then
+    out+=" ${DIM}↻ ${h5_time} (${REM})${RST}"
+    plain+=" ~ ${h5_time} (${REM})"
+  fi
 fi
 
 # Weekly quota
 if [[ -n $WK_USED && -n $WK_EPOCH ]]; then
   set_color "$WK_USED"
   out+=" │ wk ${COLOR}${WK_USED}%${RST}"
+  plain+=" | wk ${WK_USED}%"
   fmt_time wk_raw '%w %d %H:%M' "$WK_EPOCH"
   if [[ -n $wk_raw ]]; then
     d_list=(Sun Mon Tue Wed Thu Fri Sat)
     set_remaining "$WK_EPOCH"
     out+=" ${DIM}↻ ${d_list[${wk_raw%% *}]} ${wk_raw#* } (${REM})${RST}"
+    plain+=" ~ ${d_list[${wk_raw%% *}]} ${wk_raw#* } (${REM})"
+  fi
+fi
+
+# Conversation title (right side, truncated to fit terminal width)
+if [[ -n $CONV_TITLE ]]; then
+  max_len=48
+  if [[ $TERM_W =~ ^[0-9]+$ ]] && (( TERM_W > 0 )); then
+    avail=$(( TERM_W - ${#plain} - 5 ))
+    (( avail < max_len )) && max_len=$avail
+  fi
+  if (( max_len >= 6 )); then
+    (( ${#CONV_TITLE} > max_len )) && CONV_TITLE="${CONV_TITLE:0:$((max_len - 1))}…"
+    out+=" │ ${DIM}${CONV_TITLE}${RST}"
   fi
 fi
 

@@ -55,6 +55,7 @@ fi
 
 "$JQ" --arg cmd "$SCRIPT_CMD" '
   .statusLine = {
+    type: "command",
     command: $cmd,
     enabled: true
   }
