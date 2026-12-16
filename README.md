@@ -228,7 +228,8 @@ function claude$N {
   `$mem = ("`$env:USERPROFILE\.claude\projects\`$key\memory" -replace '\\', '/')
   `$cfg = "`$env:TEMP\claude$N-memory-`$key.json"
   [IO.File]::WriteAllText(`$cfg, "{``"autoMemoryDirectory``": ``"`$mem``"}")
-  try { claude --settings `$cfg @args } finally { `$env:CLAUDE_CONFIG_DIR = `$old }
+  `$extra = if (`$args -contains '--settings') { @() } else { @('--settings', `$cfg) }
+  try { claude @extra @args } finally { `$env:CLAUDE_CONFIG_DIR = `$old }
 }
 "@
 ```
@@ -237,8 +238,9 @@ Open a new PowerShell, run `claude2` and `/login`. The `try/finally` restores th
 plain `claude` keeps using the first account in the same window. Never link `.credentials.json`
 or `.claude.json`. Don't remove a junction with `Remove-Item -Recurse` (PowerShell 5.1 can delete
 the target's contents); plain `Remove-Item` removes only the link. From Git Bash or WSL, follow the
-Linux steps instead (WSL has its own `~`, separate from Windows'). The Windows steps haven't
-been tested on a real machine yet.
+Linux steps instead (WSL has its own `~`, separate from Windows'). Tested on Windows 11 with
+PowerShell 7 and Claude Code 2.1.348. In a script of your own, don't use `$s` next to `$S`:
+PowerShell variable names ignore case, so one overwrites the other.
 
 #### Sessions of different accounts talking to each other
 
@@ -273,6 +275,40 @@ if ((Test-Path "$D\sessions") -and -not (Get-Item "$D\sessions").LinkType) {
   }
 }
 ```
+
+#### Resuming a conversation started with another account
+
+Since about 2.1.333, Claude Code writes the account that started a conversation into its
+transcript (a `{"type":"session-owner","accountUuid":…,"organizationUuid":…}` line in
+`projects/<project>/<session id>.jsonl`), and checks it when the conversation is resumed. Since
+`projects/` is shared, `/resume` lists every account's conversations, and resuming one from
+another account stops:
+
+- interactive: *This session belongs to another account, so nothing was sent. Send a message to
+  choose which account to use.* (exit, sign in again, or continue in a copy with a new id);
+- `-p`/`--print`: *Failed to resume session: This session was started with another account, and
+  this run would send its history using …*, and Claude Code exits with an error.
+
+The setup is not broken: each account still has its own login. If you switch accounts on purpose
+(say, to spread usage across them), turn the check off with an environment variable in
+`settings.json` (shared by every account in the setup above; if you keep a separate
+`settings.json` per account, add it to each):
+
+```json
+"env": {
+  "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"
+}
+```
+
+The conversation then continues on the account of the launcher you used, as before 2.1.333, and
+its whole history is sent with that account. The variable is not documented: it is in Claude
+Code's list of environment variables (checked on 2.1.348), but not in `claude --help`. If the
+prompt comes back after an update, check that it still exists. Tested on 2.1.348 with `-p`:
+without it the resume above fails; with it (set in `settings.json` or in the environment) the
+request goes out on the current account.
+
+Without the variable, for a single run: `--allow-account-switch` continues the same conversation
+on the current account, but only with `-p`; `--fork-session` continues in a copy with a new id.
 
 #### Memory writes asking for permission
 
